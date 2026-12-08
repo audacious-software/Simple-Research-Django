@@ -79,34 +79,36 @@ def fetch_parties():
 
     return parties
 
-def update_last_console_view(phone_number, last_view=None):
+def update_last_console_view(destination, last_view=None):
     if last_view is None:
         last_view = timezone.now()
 
-    parsed_incoming = phonenumbers.parse(phone_number, settings.PHONE_REGION)
+    try:
+        if hasattr(settings, 'PHONE_REGION'):
+            parsed = phonenumbers.parse(destination, settings.PHONE_REGION)
+            destination = phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164)
+    except phonenumbers.NumberParseException:
+        pass
 
-    if phonenumbers.is_valid_number(parsed_incoming): # pylint: disable=too-many-nested-blocks
-        formatted_incoming = phonenumbers.format_number(parsed_incoming, phonenumbers.PhoneNumberFormat.E164)
+    for participant in ResearchParticipant.objects.all().exclude(phone_number=None):
+        try:
+            parsed_participant = phonenumbers.parse(participant.phone_number, settings.PHONE_REGION)
 
-        for participant in ResearchParticipant.objects.all().exclude(phone_number=None):
-            try:
-                parsed_participant = phonenumbers.parse(participant.phone_number, settings.PHONE_REGION)
+            if phonenumbers.is_valid_number(parsed_participant):
+                formatted_participant = phonenumbers.format_number(parsed_participant, phonenumbers.PhoneNumberFormat.E164)
 
-                if phonenumbers.is_valid_number(parsed_participant):
-                    formatted_participant = phonenumbers.format_number(parsed_participant, phonenumbers.PhoneNumberFormat.E164)
+                if formatted_participant == destination:
+                    participant.metadata['simple_messaging_last_console_view'] = calendar.timegm(last_view.timetuple())
 
-                    if formatted_participant == formatted_incoming:
-                        participant.metadata['simple_messaging_last_console_view'] = calendar.timegm(last_view.timetuple())
+                    if 'cached_new_message_count_lookup' in participant.metadata:
+                        del participant.metadata['cached_new_message_count_lookup']
 
-                        if 'cached_new_message_count_lookup' in participant.metadata:
-                            del participant.metadata['cached_new_message_count_lookup']
+                    if 'cached_new_message_count' in participant.metadata:
+                        del participant.metadata['cached_new_message_count']
 
-                        if 'cached_new_message_count' in participant.metadata:
-                            del participant.metadata['cached_new_message_count']
-
-                        participant.save(update_fields=['metadata'])
-            except phonenumbers.NumberParseException:
-                pass
+                    participant.save(update_fields=['metadata'])
+        except phonenumbers.NumberParseException:
+            pass
 
 def fetch_last_console_view(phone_number):
     try:
