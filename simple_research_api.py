@@ -1,7 +1,6 @@
 # pylint: disable=line-too-long
 
 import importlib
-import traceback
 
 import phonenumbers
 
@@ -45,8 +44,8 @@ def fetch_records(source_type, source_config):
 
         records.extend(integration.fetch_records(source_config))
     except ImportError:
-        traceback.print_exc()
+        pass # traceback.print_exc()
     except AttributeError:
-        traceback.print_exc()
+        pass # traceback.print_exc()
 
     return records

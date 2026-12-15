@@ -42,6 +42,14 @@ class ResearchStudy(models.Model):
     def staff_pks(self):
         return list(self.staff_members.all().values_list('pk', flat=True))
 
+    def enroll(self, participant):
+        enrollment = ResearchParticipation.objects.filter(study=self, participant=participant).first()
+
+        if enrollment is None:
+            enrollment = ResearchParticipation.objects.create(study=self, participant=participant)
+
+        return enrollment
+
 class ResearchParticipantManager(models.Manager): # pylint: disable=too-few-public-methods
     def participant_with_token(self, token):
         participants = self.filter(metadata__login_token=token)
@@ -148,8 +156,11 @@ class ResearchParticipant(models.Model):
     def study_names(self):
         return list(self.participations.all().order_by('study__name').values_list('study__name', flat=True))
 
-    def study_participations(self):
-        return self.participations.all().order_by('-enrolled')
+    def study_participations(self, study_name=None):
+        if study_name is None:
+            return self.participations.all().order_by('-enrolled')
+
+        return self.participations.filter(study__name=study_name).order_by('-enrolled')
 
     def update_enrollments(self, studies):
         current = []
@@ -277,6 +288,15 @@ class ResearchParticipant(models.Model):
 
         return deleted
 
+    def is_active(self, study_name=None):
+        now = timezone.now()
+
+        for participation in self.study_participations(study_name):
+            if participation.exited is None or participation.exited > now:
+                return True
+
+        return False
+
 class ResearchParticipantVersion(models.Model): # pylint: disable=too-many-instance-attributes
     participant = models.ForeignKey(ResearchParticipant, related_name='versions', null=True, blank=True, on_delete=models.SET_NULL)
 
@@ -332,7 +352,6 @@ class ResearchParticipantVersion(models.Model): # pylint: disable=too-many-insta
     address = models.TextField(max_length=(1024 * 1024), null=True, blank=True)
     phone_number = models.CharField(max_length=4096, null=True, blank=True)
     email = models.CharField(max_length=4096, null=True, blank=True)
-
 
 @receiver(post_save, sender=ResearchParticipant)
 def create_participant_version(sender, instance, **kwargs): # pylint: disable=unused-argument

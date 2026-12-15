@@ -1,181 +1,97 @@
 # pylint: disable=line-too-long,no-member
 
-import phonenumbers
+import redcap
 import requests
 
-from django.conf import settings
-
-from ..models import ResearchParticipant
-
-def fetch_records(source_config): # pylint: disable=too-many-locals
-    records = []
+def fetch_records(source_config): # pylint: disable=too-many-locals, too-many-branches
+    fetched_records = []
 
     for project_config in source_config: # pylint: disable=too-many-nested-blocks
         project_id = project_config.get('project_id', None)
         api_token = project_config.get('api_token', None)
         api_url =  project_config.get('api_url', None)
 
-        if api_token is not None and api_url is not None:
-            data = {
-                'token': api_token,
-                'content': 'record',
-                'action': 'export',
-                'format': 'json',
-                'type': 'flat',
-                'rawOrLabel': 'raw',
-                'rawOrLabelHeaders': 'raw',
-                'exportCheckboxLabel': 'false',
-                'exportSurveyFields': 'false',
-                'exportDataAccessGroups': 'false',
-                'returnFormat': 'json'
-            }
-
-            event_index = 0
-
-            for event in project_config.get('events', []):
-                data['events[%s]' % event_index] = event
-
-                event_index += 1
-
-            try:
-                responses = requests.post(api_url, data=data, timeout=300)
-
-                for event in project_config.get('events', []):
-                    for response in responses.json():
-                        response_event = response.get('redcap_event_name', None)
-
-                        if response_event == event:
-                            record_id = response.get('record_id', None)
-
-                            if record_id is not None:
-                                record = {
-                                    'redcap_event': response_event,
-                                    'redcap_project_id': project_id,
-                                }
-
-                                for key, value in response.items():
-                                    local_key = '%s.%s' % (event, key)
-
-                                    record[local_key] = value
-
-                                records.append(record)
-
-            except requests.exceptions.ReadTimeout:
-                pass
-
-    return records
-
-def pull_participants(study): # pylint: disable=too-many-locals,too-many-branches,too-many-statements
-    projects = study.metadata.get('redcap_projects', [])
-
-    for project in projects: # pylint: disable=too-many-nested-blocks
-        api_token = project.get('api_token', None)
-        api_url =  project.get('api_url', None)
+        record_cache = {}
 
         if api_token is not None and api_url is not None:
-            data = {
-                'token': api_token,
-                'content': 'record',
-                'action': 'export',
-                'format': 'json',
-                'type': 'flat',
-                'rawOrLabel': 'raw',
-                'rawOrLabelHeaders': 'raw',
-                'exportCheckboxLabel': 'false',
-                'exportSurveyFields': 'false',
-                'exportDataAccessGroups': 'false',
-                'returnFormat': 'json'
-            }
+            project = redcap.Project(api_url, api_token)
 
-            event_index = 0
+            records = project.export_records()
 
-            for event in project.get('events', []):
-                data['events[%s]' % event_index] = event
+            for record in records:
+                record_id = record.get('record_id', None)
+                redcap_repeat_instrument = record.get('redcap_repeat_instrument', None)
 
-                event_index += 1
+                if record_id is not None and redcap_repeat_instrument == '':
+                    redcap_record = {
+                        'redcap_project_id': project_id,
+                        'forms': {},
+                        'events': {},
+                        'links': {},
+                    }
 
-            try:
-                responses = requests.post(api_url, data=data, timeout=300)
+                    for key in record.keys():
+                        value = record[key]
 
-                for event in project.get('events', []):
-                    for response in responses.json():
-                        response_event = response.get('redcap_event_name', None)
+                        if value != '':
+                            redcap_record[key] = value
 
-                        if response_event == event:
-                            record_id = response.get('record_id', None)
+                    record_cache[record_id] = redcap_record
 
-                            id_key = 'redcap_id_%s' % project.get('project_id', '')
+                    # fetched_records.append(redcap_record)
 
-                            if record_id is not None:
-                                found = None
+            forms = []
 
-                                for participant in ResearchParticipant.objects.all():
-                                    redcap_id = participant.metadata.get(id_key, None)
+            for form in project.export_instruments():
+                forms.append(form['instrument_name'])
 
-                                    if record_id == redcap_id:
-                                        found = participant
+            form_nexts = {}
 
-                                        break
+            for form in project.export_records(forms=forms):
+                form_name = form.get('redcap_repeat_instrument', '')
+                record_id = form.get('record_id', '')
 
-                                if project.get('create_participants', True) and found is None:
-                                    default_name = 'New REDCap User (%s)' % record_id
+                cached_record = record_cache.get(record_id, None)
 
-                                    found = ResearchParticipant.objects.create(name=default_name)
+                if cached_record is not None and form_name != '':
+                    form_objs = cached_record['forms'].get(form_name, [])
 
-                                    found.metadata[id_key] = record_id
-                                    found.save()
+                    cleaned_form = {}
 
-                                updated = False
+                    for key in form.keys():
+                        value = form[key]
 
-                                if found is not None:
-                                    variable_map = project.get('variable_map', {})
+                        if value != '':
+                            cleaned_form[key] = value
 
-                                    for key, value in response.items():
-                                        local_key = '%s.%s' % (event, key)
+                    form_objs.append(cleaned_form)
 
-                                        field = variable_map.get(local_key, None)
+                    cached_record['forms'][form_name] = form_objs
 
-                                        if field is not None:
-                                            if field == 'phone':
-                                                parsed = phonenumbers.parse(value, settings.PHONE_REGION)
+                    record_nexts = form_nexts.get(record_id, {})
 
-                                                destination = phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164)
+                    latest_seq = record_nexts.get(form_name, None)
+                    this_seq = form.get('redcap_repeat_instance', 0)
 
-                                                if found.phone_number != destination:
-                                                    found.phone_number = destination
+                    if latest_seq is None or this_seq > latest_seq:
+                        record_nexts[form_name] = this_seq
 
-                                                    updated = True
+                    form_nexts[record_id] = record_nexts
 
-                                            if field == 'email':
-                                                if found.email != value:
-                                                    found.email = value
+            for form_name in forms:
+                for record_id in record_cache.keys():
+                    record_nexts = form_nexts.get(record_id, {})
 
-                                                    updated = True
+                    latest_seq = record_nexts.get(form_name, 0)
 
-                                            if field == 'address':
-                                                if found.address != value:
-                                                    found.address = value
+                    try:
+                        link = project.export_survey_link(record_id, form_name, repeat_instance=(latest_seq + 1)) # pylint: disable=superfluous-parens
 
-                                                    updated = True
+                        record_cache[record_id]['links'][form_name] = link
+                    except requests.exceptions.RequestException:
+                        pass
 
-                                            if field == 'name':
-                                                if found.name != value:
-                                                    found.name = value
+        for cached_record_id in record_cache.keys():
+            fetched_records.append(record_cache[cached_record_id])
 
-                                                    updated = True
-
-                                                if found.sorted_name in ('', None):
-                                                    found.sorted_name = value
-
-                                                    updated = True
-
-                                            if found.get(local_key, None) != value:
-                                                found.metadata[local_key] = value
-
-                                                updated = True
-
-                                    if updated:
-                                        found.save()
-
-            except requests.exceptions.ReadTimeout:
-                pass
+    return fetched_records
